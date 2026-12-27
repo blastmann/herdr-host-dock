@@ -1,0 +1,8 @@
+/dist/
+/.checks/
+node_modules/
+*.d.ts
+jsconfig.json
+*.error
+*.log
+.env*

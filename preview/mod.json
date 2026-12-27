@@ -1,0 +1,11 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Host Dock DEV · Offline preview in right split",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "host-dock-dev" },
+      "words": "host dock dev preview offline demo synthetic 主机坞 开发版 离线 演示 右侧分屏"
+    }
+  ]
+}

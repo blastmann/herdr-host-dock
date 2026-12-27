@@ -1,0 +1,11 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Host Dock · Open in right split",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "host-dock" },
+      "words": "host dock server monitor Linux Docker PVE 主机坞 主机 监控 右侧分屏"
+    }
+  ]
+}
