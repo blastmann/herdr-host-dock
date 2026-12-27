@@ -11,24 +11,184 @@ Choose the first package for connected hosts. The optional [development preview]
 
 ## Install, upgrade and roll back
 
-You need Herdr with support for GPUI mods, palette commands and `pane.split`. The packaged mod runs inside Herdr without Node.js or npm. The SDK can change between Herdr releases. Check the public mod development guide and type declarations supplied with your version.
+Follow the instructions for the **computer running the Herdr desktop app**. Keep your monitored Linux servers unchanged. The packaged mods need Herdr with GPUI mod and `pane.split` support. They run without Node.js or npm.
 
-1. **Inspect before installing.** Review the source and ZIP entries. Mods execute with your account's privileges. Verify the SHA-256 against your trusted build or release digest. Each ZIP should contain one `mods/<id>/` directory with only `mod.json`, JavaScript and SVGs. Extract it into a fresh staging folder outside the application home.
-2. **Locate the destination.** Use the `mods` folder in the target Herdr app home. The default home is `~/.config/herdr-app`. A custom `HERDR_APP_HOME` takes precedence. Confirm the desktop app and your shell refer to the same location. Avoid replacing the entire `mods` folder.
-3. **Back up for upgrades.** Close Host Dock panes and exit Herdr. If the destination ID already exists, verify its ownership and move that entire mod folder to a new backup location outside the app home. Confirm the backup is complete and the original destination is absent. Installing over an old folder can leave obsolete files behind.
-4. **Install one mod.** Copy only the staged `mods/host-dock` folder into the app's `mods` directory. Check that `mods/host-dock/main.js` and `mods/host-dock/mod.json` are direct children of the mod directory. Leave other mods, settings, keybindings and layouts untouched.
-5. **Verify.** Start Herdr, focus a terminal and run the matching command. Check that the right pane shows the host picker, that the language button works and that the terminal remains available. With no ready remote, the picker explains how to connect a Linux host. No sample is taken before a selection.
-6. **Roll back if needed.** Close the pane and exit Herdr. Confirm the exact ID, move the new or incomplete folder outside the app home and restore the verified backup to its original location. For a first install, leave the destination absent. Restart Herdr and verify the previous behavior.
+**[Linux · Bash](#linux-bash)** · **[Windows · PowerShell 7](#windows-powershell-7)** · [Release files and checksums](https://github.com/blastmann/herdr-host-dock/releases/tag/v0.1.0)
 
-For a read-only package inspection on Windows with PowerShell 7, run the following from the source root after building. Compare the digest before copying files.
+- Run the commands as your normal user in a separate terminal outside Herdr. Keep the same shell open for all steps. Use the same `HERDR_APP_HOME` as the desktop app, if set.
+- Choose `host-dock` for monitoring or `host-dock-dev` for the offline preview. Each has its own folder. To upgrade, select the new release tag and repeat the download and verification steps.
+- Check the printed destination and ZIP contents before changing anything. Mods run with your account's privileges. Expect one `mods/<id>/` folder containing only `mod.json`, JavaScript and SVGs. **Stop on any error.**
+- Close the Host Dock panes and quit the desktop app before installing, upgrading or rolling back. Run **either** the first install **or** the upgrade block. Keep the printed work directory until you have verified the result.
+
+### Linux (Bash)
+
+Use Bash with `curl`, GNU coreutils, `awk` and `unzip`. The default destination is `~/.config/herdr-app/mods/host-dock`.
+
+#### Download and verify
+
+```bash
+id=host-dock  # or host-dock-dev
+version=v0.1.0
+base="https://github.com/blastmann/herdr-host-dock/releases/download/$version"
+zip="$id-$version.zip"
+app="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+dest="$app/mods/$id"
+work=$(mktemp -d "$HOME/$id.XXXXXXXX")
+printf 'Destination: %s\nKeep for rollback: %s\n' "$dest" "$work"
+(
+  set -eu
+  cd "${work:?}"
+  curl -fsSL "$base/$zip" -o "$zip"
+  curl -fsSL "$base/SHA256SUMS.txt" -o SHA256SUMS.txt
+  awk -v file="$zip" '$2 == file {print $1 "  " file}' SHA256SUMS.txt | sha256sum --check -
+  unzip -l "$zip"
+  unzip -q "$zip"
+  test -f "mods/$id/main.js"
+  test -f "mods/$id/mod.json"
+)
+```
+
+Check for `OK` next to the selected ZIP. The other ZIP is optional.
+
+#### First install
+
+```bash
+(
+  set -eu
+  [[ ! -e "$dest" && ! -L "$dest" ]] || { echo "Already installed. Use Upgrade."; exit 1; }
+  [[ -f "${work:?}/mods/$id/mod.json" ]]
+  mkdir -p -- "$app/mods"
+  mv -T -- "${work:?}/mods/$id" "$dest"
+)
+```
+
+#### Upgrade
+
+The complete previous folder moves to `$work/previous`. This keeps obsolete files out of the new version.
+
+```bash
+(
+  set -eu
+  [[ -f "$dest/mod.json" && ! -L "$dest" ]]
+  [[ -f "${work:?}/mods/$id/main.js" && -f "$work/mods/$id/mod.json" ]]
+  [[ ! -e "$work/previous" && ! -L "$work/previous" ]]
+  mv -T -- "$dest" "$work/previous"
+  mv -T -- "$work/mods/$id" "$dest"
+)
+```
+
+#### Roll back an upgrade
+
+Use the **same** `work` and `dest` values printed above. If you reopened the shell, set them to those saved paths. The commands preserve the replacement in `$work/withdrawn` and also work if the upgrade stopped after making the backup.
+
+```bash
+(
+  set -eu
+  [[ -f "${work:?}/previous/mod.json" && ! -e "$work/withdrawn" ]]
+  [[ ! -L "${dest:?}" && ! -L "$work/withdrawn" ]]
+  if [[ -d "$dest" ]]; then
+    [[ -f "$dest/mod.json" ]]
+    mv -T -- "$dest" "$work/withdrawn"
+  fi
+  mv -T -- "$work/previous" "$dest"
+)
+```
+
+### Windows (PowerShell 7)
+
+Use PowerShell 7. The default destination is `$HOME\.config\herdr-app\mods\host-dock`.
+
+#### Download and verify
 
 ```powershell
-$zip = (Resolve-Path -LiteralPath './dist/host-dock-v0.1.0.zip' -ErrorAction Stop).Path
-Get-FileHash -LiteralPath $zip -Algorithm SHA256
-$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
-try { $archive.Entries | Select-Object FullName, Length }
-finally { $archive.Dispose() }
+$id = 'host-dock'  # or host-dock-dev
+$version = 'v0.1.0'
+$base = "https://github.com/blastmann/herdr-host-dock/releases/download/$version"
+$zip = "$id-$version.zip"
+$app = $env:HERDR_APP_HOME ? $env:HERDR_APP_HOME : (Join-Path $HOME '.config/herdr-app')
+$dest = Join-Path $app "mods/$id"
+$work = Join-Path $HOME "$id-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $work -ErrorAction Stop | Out-Null
+"Destination: $dest"
+"Keep for rollback: $work"
+& {
+    $ErrorActionPreference = 'Stop'
+    $file = Join-Path $work $zip
+    $sums = Join-Path $work 'SHA256SUMS.txt'
+    Invoke-WebRequest "$base/$zip" -OutFile $file
+    Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile $sums
+    $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    if ((Get-Content -LiteralPath $sums) -notcontains "$hash  $zip") {
+        throw "Missing or mismatched SHA-256 for $zip"
+    }
+    "SHA-256 OK: $zip"
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($file)
+    try { $archive.Entries | Select-Object FullName, Length }
+    finally { $archive.Dispose() }
+    Expand-Archive -LiteralPath $file -DestinationPath $work
+    Get-Item -LiteralPath "$work/mods/$id/main.js", "$work/mods/$id/mod.json" | Select-Object Name
+}
 ```
+
+#### First install
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if (Test-Path -LiteralPath $dest) { throw 'Already installed. Use Upgrade.' }
+    if (!(Test-Path -LiteralPath "$work/mods/$id/mod.json")) { throw 'Missing staged mod.' }
+    New-Item -ItemType Directory -Path (Join-Path $app 'mods') -Force | Out-Null
+    Move-Item -LiteralPath (Join-Path $work "mods/$id") -Destination $dest
+}
+```
+
+#### Upgrade
+
+The complete previous folder moves to `$work\previous`. Keep it outside Herdr's mod directory.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $previous = Join-Path $work 'previous'
+    $staged = Join-Path $work "mods/$id"
+    if (Test-Path -LiteralPath $previous) { throw 'Backup already exists.' }
+    if (!(Test-Path -LiteralPath "$staged/main.js") -or !(Test-Path -LiteralPath "$staged/mod.json")) {
+        throw 'Missing staged mod.'
+    }
+    if (!(Test-Path -LiteralPath "$dest/mod.json") -or (Get-Item -LiteralPath $dest).LinkType) {
+        throw 'Check the installed mod folder.'
+    }
+    Move-Item -LiteralPath $dest -Destination $previous
+    Move-Item -LiteralPath $staged -Destination $dest
+}
+```
+
+#### Roll back an upgrade
+
+Use the **same** `$work` and `$dest` values printed above. If you reopened PowerShell, set them to those saved paths. The replacement is preserved in `$work\withdrawn`.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $previous = Join-Path $work 'previous'
+    $withdrawn = Join-Path $work 'withdrawn'
+    if (!(Test-Path -LiteralPath "$previous/mod.json")) { throw 'Missing backup.' }
+    if (Test-Path -LiteralPath $withdrawn) { throw 'Rollback folder already exists.' }
+    if (Test-Path -LiteralPath $dest) {
+        if ((Get-Item -LiteralPath $dest).LinkType -or !(Test-Path -LiteralPath "$dest/mod.json")) {
+            throw 'Check the destination.'
+        }
+        Move-Item -LiteralPath $dest -Destination $withdrawn
+    }
+    Move-Item -LiteralPath $previous -Destination $dest
+}
+```
+
+### Verify in Herdr
+
+Start Herdr, focus a terminal and search the command palette for **Host Dock**. The production command opens the host picker on the right. With no connected hosts it shows connection guidance. The DEV command opens a pane marked **DEV · Offline demo**. Check the language toggle and confirm the terminal remains available.
+
+After a rollback, restart Herdr and check the previous version. A first install has no backup. To undo it, quit Herdr and move only the newly installed mod folder out of `mods`.
 
 ## Use the monitor
 
@@ -56,13 +216,13 @@ Selection, language, metrics and logs stay in pane memory. The mod writes no sna
 
 ## Offline development preview
 
-Build the preview explicitly from the source root with Node.js 22.15+ on Windows, macOS or Linux. These commands work in PowerShell 7 and POSIX shells.
+For the published preview, follow the [Linux](#linux-bash) or [Windows](#windows-powershell-7) steps above with the ID `host-dock-dev`. To build it yourself, run the following from the source root with Node.js 22.15+ on Windows, macOS or Linux.
 
 ```sh
 node scripts/package.mjs preview
 ```
 
-Use the installation steps above with **host-dock-dev** throughout, including the backup and rollback paths. Use the generated ZIP, since `preview/` contains only the development-specific sources. Both IDs can coexist. The preview never changes production files.
+For a local build, use the ZIP in `dist/`. Verify it against the SHA-256 printed by the build, extract it into a fresh work directory and use the install or upgrade block for your platform. The `preview/` folder alone lacks the shared UI files. Both IDs can coexist.
 
 Run **Host Dock DEV · Offline preview in right split**. A persistent **DEV · Offline demo** banner identifies the pane. It opens directly on fictional, locally generated readings. Try refreshing, resizing, switching language, paging and opening synthetic logs. **Exit preview** returns to the offline start screen. No machine discovery, remote commands or network connection are needed. The preview omits the collector and remote command modules.
 
