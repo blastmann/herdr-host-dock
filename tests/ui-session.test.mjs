@@ -214,3 +214,27 @@ test("采集器在日志回调中发现断线后，即使下帧前已重连也�
   assert.equal(session.snapshot().logs, null);
   session.close();
 });
+
+test("网卡选择跟随接口身份，重建、断线或切换主机后回到外部合计", async t => {
+  const { cx, session, state } = observe(t);
+  session.choose(state.name, cx);
+  await cx.flush();
+  const watch = session.watch;
+  watch.nic = state.data.interfaces[1].id;
+  state.data.interfaces.reverse();
+  session.snapshot();
+  assert.equal(watch.nic, "docker0:3");
+  state.data.interfaces[1].id = "docker0:10";
+  session.snapshot();
+  assert.equal(watch.nic, null);
+  watch.nic = "docker0:10";
+  watch.nicPage = 0;
+  state.ready = false;
+  session.snapshot();
+  assert.equal(watch.nic, null);
+  assert.equal(watch.nicPage, null);
+  state.ready = true;
+  session.choose(state.name, cx);
+  assert.ok(!session.watch.nic);
+  session.close();
+});

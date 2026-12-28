@@ -28,6 +28,16 @@ export function sampleDemo(step, at, lang = "en") {
   const zh = lang === "zh";
   const history = Array.from({ length: 60 }, (_, i) => traffic(step + i, at - (59 - i) * SAMPLE_MS));
   const { rx, tx } = history[history.length - 1];
+  function nic(name, index, port, points) {
+    const { rx, tx } = points[points.length - 1];
+    return { name, id: `${name}:${index}`, port, rx, tx, history: points };
+  }
+  const bridge = history.map(({ at, rx, tx }) => ({ at, rx: tx * 0.6, tx: rx * 0.7 }));
+  const interfaces = [
+    nic("eno1", 2, true, history),
+    nic("docker0", 3, false, bridge),
+    nic("veth42", 4, false, bridge.map(({ at, rx, tx }) => ({ at, rx: rx * 0.4, tx: tx * 0.5 }))),
+  ];
   const usageHistory = Array.from({ length: USAGE_SAMPLES }, (_, i) => {
     const age = USAGE_SAMPLES - 1 - i;
     return demoUsage(step - age, at - age * SAMPLE_MS);
@@ -40,7 +50,7 @@ export function sampleDemo(step, at, lang = "en") {
       cpu, usageHistory,
       memory: volume(2 * memory / 100, 2),
       disk: volume(24.8, 40),
-      rx, tx, history,
+      rx, tx, history, interfaces,
       services: [
         workload("demo-clock.service", zh ? "时间同步" : "Clock", "running"),
         workload("demo-copy.service", zh ? "夜间备份" : "Backup", "failed"),

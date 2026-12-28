@@ -190,6 +190,11 @@ test("packaged release requires an explicit selection, drops state on loss and n
   const commands = () => sdk.calls.filter(Array.isArray);
   assert.equal(commands().length, 6);
   assert.ok(commands().every(([name]) => name === "fixture"));
+  click(pane.render(), "nic-menu", cx);
+  click(pane.render(), "nic-1", cx);
+  assert.equal(words(find(pane.render(), "nic-current")), "docker0");
+  assert.equal(commands().length, 6);
+  assert.deepEqual(cx.tasks, []);
   sdk.hosts = [];
   const lost = pane.render();
   assert.match(words(lost), /Disconnected/);
@@ -208,6 +213,9 @@ test("packaged preview stays offline across refresh, logs, localization, exit an
   const cx = context(false);
   const pane = new preview.View();
   pane.init({}, cx);
+  click(pane.render(), "nic-menu", cx);
+  click(pane.render(), "nic-2", cx);
+  assert.equal(words(find(pane.render(), "nic-current")), "veth42");
   const initial = pane.session.snapshot().data.cpu;
   cx.timers[0].run(cx);
   assert.notEqual(initial, pane.session.snapshot().data.cpu);

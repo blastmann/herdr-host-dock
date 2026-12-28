@@ -56,9 +56,17 @@ export class DockSession {
     if (!watch) return null;
     if (!watch.offline) {
       const state = watch.collector.state();
-      if (state.name === watch.name && state.ready) return state;
+      if (state.name === watch.name && state.ready) {
+        if (watch.nic && !state.data?.interfaces?.some(row => row.id === watch.nic)) {
+          watch.nic = null;
+          watch.nicPage = null;
+        }
+        return state;
+      }
       // Preserve the disconnected label but require a new explicit selection.
       watch.offline = true;
+      watch.nic = null;
+      watch.nicPage = null;
       watch.collector.select(null);
     }
     return { name: watch.name, ready: false, data: null, logs: null };

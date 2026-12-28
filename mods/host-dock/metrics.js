@@ -1,8 +1,18 @@
 import { SAMPLE_MS, USAGE_SAMPLES, usage } from "./model.js";
 
-// Fixed program, no shell and no substitutions. Only send the counters and
-// mount points we use, never mount sources, options, or command lines.
+// Fixed program, no shell. Only a validated single path component comes
+// from procfs. Never emit device metadata, mount sources or options.
 export const proc = ["awk", `
+function numberAt(path,    v, ok) {
+  ok = (getline v < path)
+  close(path)
+  return (ok == 1 && v ~ /^[0-9]+$/) ? v : 0
+}
+function hasDevice(path,    ignored, ok) {
+  ok = (getline ignored < path)
+  close(path)
+  return (ok >= 0)
+}
 BEGIN {
   if ((getline < "/proc/sys/kernel/ostype") != 1 || $1 != "Linux") exit 1
   if ((getline < "/proc/uptime") == 1) print "uptime", $1
@@ -10,8 +20,17 @@ BEGIN {
     if ($1 == "cpu" || $1 == "btime") print
   while ((getline < "/proc/meminfo") > 0)
     if ($1 == "MemTotal:" || $1 == "MemAvailable:") print
-  while ((getline < "/proc/net/dev") > 0)
-    if ($1 ~ /:$/ && $1 != "lo:" && NF >= 17) print "net", $1, $2, $10
+  while ((getline < "/proc/net/dev") > 0) {
+    sub(/:/, ": ")
+    if (NF < 17 || $1 !~ /^[a-zA-Z0-9_.@+-]+:$/ || length($1) > 16) continue
+    name = substr($1, 1, length($1)-1)
+    if (name == "lo" || name == "." || name == "..") continue
+    dir = "/sys/class/net/" name "/"
+    if (numberAt(dir "type") == 772) continue
+    idx = numberAt(dir "ifindex")
+    port = (idx > 0 && numberAt(dir "iflink") == idx && hasDevice(dir "device/uevent"))
+    print "net", $1, $2, $10, idx, port
+  }
   while ((getline < "/proc/self/mounts") > 0)
     if ($3 ~ /^(nfs|nfs4|cifs|smb3|ceph|fuse[.]sshfs|fuse[.]glusterfs|davfs|9p)$/)
       print "mount", $2
@@ -22,6 +41,14 @@ export const diskUsage = ["df", "-l", "-P", "-k"];
 
 function counter(value) {
   return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+}
+
+// Linux byte totals are unsigned 64-bit integers. Only convert deltas to
+// floating point. BigInts stay in the collector, never in view snapshots.
+function netBytes(value) {
+  if (!/^[0-9]{1,20}$/.test(value)) return null;
+  const n = BigInt(value);
+  return n <= 18446744073709551615n ? n : null;
 }
 
 function bytes(value) {
@@ -53,9 +80,14 @@ export function parseProc(output) {
       total = bytes(value);
     } else if (field === "MemAvailable:" && rest[0] === "kB") {
       available = bytes(value);
-    } else if (field === "net" && value?.endsWith(":") && value !== "lo:") {
-      const rx = counter(rest[0]), tx = counter(rest[1]);
-      if (rx !== null && tx !== null) net.set(value, { rx, tx });
+    } else if (field === "net" && /^[a-zA-Z0-9_.@+-]{1,15}:$/.test(value)) {
+      const name = value.slice(0, -1);
+      if (name === "lo" || name === "." || name === "..") continue;
+      const rx = netBytes(rest[0]), tx = netBytes(rest[1]);
+      if (rx === null || tx === null) continue;
+      const index = counter(rest[2]) ?? 0;
+      const port = index > 0 && rest.length === 4 && rest[3] === "1";
+      net.set(name, { name, id: `${name}:${index}`, port, rx, tx });
     } else if (field === "mount") {
       const name = mountName(value);
       if (name && name !== "/") shares.add(name);
@@ -76,38 +108,59 @@ function cpuLoad(ticks, previous) {
   return sum ? 100 * (sum - idle) / sum : null;
 }
 
-function rates(net, previous, seconds) {
-  // Reject the whole interval on a reset, even if another interface's traffic
-  // would conceal it in the aggregate.
-  if (!net.size || net.size !== previous.size) return null;
-  let rx = 0, tx = 0;
-  for (const [id, next] of net) {
-    const old = previous.get(id);
-    if (!old || next.rx < old.rx || next.tx < old.tx) return null;
-    rx += next.rx - old.rx;
-    tx += next.tx - old.tx;
-  }
-  return { rx: rx / seconds, tx: tx / seconds };
+function series(at, rate, history = []) {
+  const point = { at, rx: rate?.rx ?? null, tx: rate?.tx ?? null };
+  const past = history.length && history[history.length - 1].at < at ? history.slice(-59) : [];
+  return { rx: point.rx, tx: point.tx, history: rate || past.length ? [...past, point] : [] };
 }
 
-export function sample(current, previous, history, usageHistory = []) {
-  const { uptime, boot, at, cpu, net, memory } = current;
+// The host boundary is the set of confirmed device ports. Never combine a
+// logical interface with the device carrying its packets. Check membership
+// independently of the other interfaces, which may churn on every refresh.
+function network({ net, at }, previous, last) {
+  const histories = new Map(last?.interfaces?.map(row => [row.id, row.history]));
+  const interfaces = [];
+  const seconds = previous && (at - previous.at) / 1000;
+  const ports = new Set();
+  for (const old of previous?.net.values() ?? []) {
+    if (old.port) ports.add(old.id);
+  }
+  let complete = ports.size > 0;
+  let rx = 0n, tx = 0n;
+  for (const row of net.values()) {
+    const { name, id, port } = row;
+    const old = previous?.net.get(name);
+    const valid = old?.id === id && row.rx >= old.rx && row.tx >= old.tx;
+    const down = valid ? row.rx - old.rx : null;
+    const up = valid ? row.tx - old.tx : null;
+    const rate = valid ? { rx: Number(down) / seconds, tx: Number(up) / seconds } : null;
+    interfaces.push({ name, id, port, ...series(at, rate, histories.get(id)) });
+    if (!port) continue;
+    if (!valid || !ports.delete(id)) complete = false;
+    else {
+      rx += down;
+      tx += up;
+    }
+  }
+  interfaces.sort((a, b) => Number(b.port) - Number(a.port)
+    || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  // Any unmatched old port disappeared. Leave a gap instead of a partial sum.
+  const external = complete && !ports.size ? { rx: Number(rx) / seconds, tx: Number(tx) / seconds } : null;
+  return { interfaces, ...series(at, external, last?.history) };
+}
+
+export function sample(current, previous, last) {
+  const { uptime, boot, at, cpu, memory } = current;
   const continuous = previous && at > previous.at && at - previous.at < 2 * SAMPLE_MS && boot === previous.boot
     && (uptime === null || previous.uptime === null || uptime >= previous.uptime);
-  const traffic = continuous && rates(net, previous.net, (at - previous.at) / 1000);
-  // Keep timed gaps between valid runs. Never extend the graph backwards
-  // across a clock change, or invent a zero for a skipped interval.
-  const past = history.length && history[history.length - 1].at < at ? history.slice(-59) : [];
-  const point = { at, rx: traffic?.rx ?? null, tx: traffic?.tx ?? null };
   // CPU and memory remain available on machines without network counters.
   // A new selection, failed sample or reboot starts a fresh window.
   const load = continuous ? cpuLoad(cpu, previous.cpu) : null;
-  const recent = continuous ? usageHistory.slice(1 - USAGE_SAMPLES) : [];
+  const recent = continuous ? last.usageHistory.slice(1 - USAGE_SAMPLES) : [];
   return {
     uptime, memory, cpu: load,
     usageHistory: [...recent, { at, cpu: load, memory: usage(memory) }],
-    rx: point.rx, tx: point.tx,
-    history: traffic || past.length ? [...past, point] : [],
+    ...network(current, continuous ? previous : null, last),
     disk: null, mounts: null, services: null, containers: null, vms: null,
   };
 }

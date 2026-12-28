@@ -18,8 +18,8 @@ const core = [
   "cpu  100 0 50 800 50 0 0 0 30 0",
   "MemTotal:       4096 kB",
   "MemAvailable:   1024 kB",
-  "net eth0: 1000 2000",
-  "net eth1: 1200 1300",
+  "net eth0: 1000 2000 2 1",
+  "net eth1: 1200 1300 3 1",
   "mount /mnt/file\\040share",
 ].join("\n");
 const units = [
@@ -120,7 +120,9 @@ test("argv are isolated, read-only and timed, with a fixed local Docker socket o
   for (const name of ["uptime", "stat", "meminfo", "net/dev", "self/mounts"]) {
     assert.ok(awk[1].includes('getline < "/proc/' + name + '"'));
   }
-  assert.ok(awk[1].includes('print "net", $1, $2, $10'));
+  assert.ok(awk[1].includes('print "net", $1, $2, $10, idx, port'));
+  assert.ok(awk[1].includes('dir = "/sys/class/net/" name "/"'));
+  assert.ok(awk[1].includes('numberAt(dir "iflink") == idx'));
   assert.ok(awk[1].includes('print "mount", $2'));
   assert.doesNotMatch(awk[1], /system\s*\(|\b(?:exec|sudo|curl|wget)\b|print[^\n]*[>|]/);
   assert.deepEqual(disk, ["df", "-l", "-P", "-k"]);
@@ -468,4 +470,148 @@ test("sanitization keeps timestamps, hides short credential fields and discards 
   assert.equal(lines[0], "2026-01-01T08:24:09Z worker initialized");
   assert.ok(lines.includes("abc"));
   assert.doesNotMatch(lines.join(""), /private|::1|2001:db8/);
+});
+
+// Each tuple is [name, ifindex, device port, RX bytes, TX bytes] in the
+// monitored namespace. Reuse the same remote double, clock and refresh path.
+function networkFixture() {
+  const f = fixture();
+  f.c.select("alpha");
+  async function take(rows, ms = 1000, header = "uptime 120\nbtime 41") {
+    f.now += ms;
+    f.responses.awk = rows === null ? denied : ok([header, ...rows.map(([name, idx, port, rx, tx]) =>
+      `net ${name}: ${rx} ${tx} ${idx} ${Number(port)}`)].join("\n"));
+    await f.c.refresh();
+    return f.c.state().data;
+  }
+  return { f, take };
+}
+
+const pair = row => [row.rx, row.tx];
+const nic = (data, name) => data.interfaces.find(row => row.name === name);
+
+for (const [title, expected, rows] of [
+  ["Docker NAT, bridge and reversed veth", [1000, 200], [
+    ["eno1", 2, true, 1000, 200], ["docker0", 3, false, 200, 1000],
+    ["veth0", 4, false, 200, 1000], ["lo", 1, false, 6000, 6000],
+  ]],
+  ["east-west container traffic on a user bridge", [0, 0], [
+    ["lan", 2, true, 0, 0], ["br-12abc", 4, false, 900, 900],
+    ["vethA", 5, false, 900, 0], ["vethB", 6, false, 0, 900],
+  ]],
+  ["PVE bridge, guest tap and VLAN over one port", [800, 50], [
+    ["enp2s0", 2, true, 800, 50], ["enp2s0.20", 3, false, 750, 40],
+    ["vmbr0", 4, false, 750, 40], ["tap101i0", 5, false, 40, 750],
+  ]],
+  ["bond members under a VLAN and bridge", [1200, 600], [
+    ["eno1", 2, true, 400, 500], ["eno2", 3, true, 800, 100],
+    ["bond0", 4, false, 1200, 600], ["bond0.4", 5, false, 1000, 500],
+    ["br0", 6, false, 1000, 500],
+  ]],
+  ["two uplinks and VPN with nonstandard names", [540, 720], [
+    ["wan", 3, true, 540, 0], ["wlan0", 4, true, 0, 720],
+    ["office", 5, false, 500, 660], ["eth0", 9, false, 60, 50],
+  ]],
+  ["container namespace with only a renamed veth", [null, null], [
+    ["eth0", 8, false, 90, 70],
+  ]],
+  ["loopback only", [null, null], [["lo", 1, false, 40, 30]]],
+]) {
+  test("network boundary: " + title, async () => {
+    const { take } = networkFixture();
+    const first = await take(rows.map(([n, i, p]) => [n, i, p, 100, 50]));
+    assert.ok(first.interfaces.every(row => row.rx === null && row.tx === null && !row.history.length));
+    const data = await take(rows.map(([n, i, p, r, t]) => [n, i, p, 100 + 2 * r, 50 + 2 * t]).reverse(), 2000);
+    assert.deepEqual(pair(data), expected);
+    assert.equal(nic(data, "lo"), undefined);
+    for (const [name, , port, rx, tx] of rows) {
+      if (name === "lo") continue;
+      const row = nic(data, name);
+      assert.equal(row.port, port);
+      assert.deepEqual(pair(row), [rx, tx]);
+      assert.deepEqual(row.history, [{ at: 8000, rx, tx }]);
+    }
+  });
+}
+
+test("veth churn, resets and ifindex reuse do not interrupt other histories", async () => {
+  const { take } = networkFixture();
+  const port = n => ["wan", 2, true, n * 120, n * 5];
+  const veth = (n, index = 3) => ["side", index, false, n, n];
+  await take([port(1)]);
+  await take([port(2), veth(8)]);
+  const good = await take([port(3), veth(10)]);
+  assert.deepEqual(pair(nic(good, "side")), [2, 2]);
+  const reset = await take([port(4), veth(1)]);
+  assert.deepEqual(nic(reset, "side").history.map(pair), [[2, 2], [null, null]]);
+  const replaced = await take([port(5), veth(5000, 9)]);
+  assert.deepEqual(nic(replaced, "side").history, []);
+  assert.deepEqual(pair(nic(replaced, "side")), [null, null]);
+  const removed = await take([port(6)]);
+  assert.equal(removed.interfaces.length, 1);
+  const back = await take([port(7), veth(7000, 9)]);
+  assert.deepEqual(nic(back, "side").history, []);
+  assert.deepEqual(back.history.map(pair), Array(6).fill([120, 5]));
+  assert.throws(() => { back.interfaces[0].history[0].rx = 1; }, TypeError);
+  assert.throws(() => back.interfaces.pop(), TypeError);
+});
+
+test("port membership changes, recreation and rollback break the total but spare stable ports", async () => {
+  const { take } = networkFixture();
+  const a = n => ["a", 2, true, 20 * n, 4 * n];
+  const b = (n, i = 3) => ["b", i, true, 10 * n, n];
+  await take([a(1)]);
+  assert.deepEqual(pair(await take([a(2), b(1)])), [null, null]);
+  assert.deepEqual(pair(await take([b(2), a(3)])), [30, 5]);
+  assert.deepEqual(pair(await take([a(4), b(1)])), [null, null]);
+  assert.deepEqual(pair(await take([a(5), b(20, 6)])), [null, null]);
+  const removed = await take([a(6)]);
+  assert.deepEqual(pair(removed), [null, null]);
+  assert.deepEqual(nic(removed, "a").history.map(pair), Array(5).fill([20, 4]));
+  assert.deepEqual(pair(await take([a(7)])), [20, 4]);
+});
+
+test("per-interface gaps, rollback, 60-point limit, failed sample and host isolation", async () => {
+  const { f, take } = networkFixture();
+  const rows = n => [["wan", 2, true, n, n], ["vpn", 3, false, n * 3, n * 4]];
+  let data;
+  for (let i = 0; i <= 65; i++) data = await take(rows(i));
+  assert.equal(nic(data, "vpn").history.length, 60);
+  assert.deepEqual(nic(data, "vpn").history[0], { at: f.now - 59000, rx: 3, tx: 4 });
+  await take(null);
+  for (const sample of [await take(rows(67)), await take(rows(68), 20000),
+    await take(rows(69), 1000, "uptime 2\nbtime 50")]) {
+    assert.ok(sample.interfaces.every(row => row.history.at(-1).rx === null));
+  }
+  assert.ok((await take(rows(70), -10)).interfaces.every(row => !row.history.length));
+  await take(rows(71));
+  f.c.select("beta");
+  assert.ok((await take(rows(72))).interfaces.every(row => !row.history.length));
+  f.machines = [];
+  assert.equal(f.c.state().data, null);
+});
+
+test("missing sysfs never implies external and uint64 deltas stay exact above 2^53", async () => {
+  const { take } = networkFixture();
+  const rows = n => [["eth0", 0, false, 9007199254740992n + n, 18446744073709551614n + n],
+    ["bad/name", 9, true, 1, 2], ["..", 7, true, 1, 2], ["bad", 8, true, -1, 5],
+    ["over", 4, true, "18446744073709551616", 0]];
+  await take(rows(0n));
+  const data = await take(rows(1n), 500);
+  assert.deepEqual(pair(data), [null, null]);
+  assert.deepEqual(data.interfaces.map(pair), [[2, 2]]);
+  assert.doesNotThrow(() => JSON.stringify(data));
+});
+
+test("loss of device evidence cannot silently change the sum or erase a known interface's rate", async () => {
+  const { take } = networkFixture();
+  const rows = (n, confirmed) => [["lan", 2, true, n, n], ["wifi", 3, confirmed, 2 * n, 4 * n]];
+  await take(rows(1, true));
+  assert.deepEqual(pair(await take(rows(2, true))), [3, 5]);
+  const changed = await take(rows(3, false));
+  assert.deepEqual(pair(changed), [null, null]);
+  assert.deepEqual(pair(nic(changed, "wifi")), [2, 4]);
+  assert.deepEqual(pair(await take(rows(4, false))), [1, 1]);
+  assert.deepEqual(pair(await take(rows(5, true))), [null, null]);
+  assert.deepEqual(pair(await take(rows(6, true))), [3, 5]);
 });
