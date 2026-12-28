@@ -222,3 +222,66 @@ test("the default error, unavailable, stale and disconnected branches are Englis
   state.ready = false;
   assert.match(copy(), /Disconnected/);
 });
+
+test("NIC selection changes both readings and actual chart paths, keeps gaps and survives refresh", () => {
+  const session = demo();
+  const view = (width = 930) => renderDock(session, session.snapshot(), width);
+  const initial = view();
+  assert.equal(words(find(initial, "nic-current")), "External · eno1");
+  const bridge = session.snapshot().data.interfaces[1];
+  bridge.rx = 24;
+  bridge.tx = 6;
+  bridge.history = [1, 2, null, 3, 4].map((n, i) => ({
+    at: 960000 + i * 10000, rx: n && n * 6, tx: n && n * 1.5,
+  }));
+  click(initial, "nic-menu");
+  assert.match(find(view(), "nic-0").attrs.tooltip, /Included in external/);
+  assert.match(words(find(view(), "nic-1")), /docker0.*24 B\/s.*6 B\/s/);
+  click(view(), "nic-1");
+  const selected = view();
+  assert.equal(words(find(selected, "nic-current")), "docker0");
+  assert.match(words(find(selected, "down")), /Receive.*24 B\/s/);
+  assert.match(words(find(selected, "up")), /Send.*6 B\/s/);
+  const lines = flatten(find(selected, "network-plot")).filter(n => n.path?.width === 2);
+  assert.deepEqual(lines.map(n => n.color), [ink.mint, ink.mint, ink.violet, ink.violet]);
+  assert.deepEqual(lines.map(n => n.path.points.at(-1)), [
+    ["25.000%", "60.000%"], ["100.000%", "20.000%"],
+    ["25.000%", "90.000%"], ["100.000%", "80.000%"],
+  ]);
+  click(selected, "refresh");
+  click(view(), "language");
+  assert.equal(words(find(view(220), "nic-current")), "docker0");
+  click(view(220), "nic-menu");
+  assert.match(words(find(view(220), "nic-external")), /外部合计/);
+  click(view(220), "nic-external");
+  assert.equal(words(find(view(220), "nic-current")), "外部合计 · eno1");
+});
+
+test("NIC menu stays bounded, missing ports still permit inspection, old callbacks are inert", () => {
+  const session = demo(), data = session.snapshot().data;
+  const view = () => renderDock(session, session.snapshot(), 220);
+  data.interfaces = Array.from({ length: 101 }, (_, i) =>
+    ({ ...data.interfaces[1], id: "ve" + i + ":" + i, name: "ve" + i }));
+  data.rx = data.tx = null;
+  assert.match(words(view()), /No confirmed device ports/);
+  assert.equal(find(view(), "network-plot"), undefined);
+  click(view(), "nic-menu");
+  assert.equal(find(view(), "nic-4"), undefined);
+  click(view(), "nic-next");
+  const page = view();
+  assert.match(words(page), /2 \/ 26/);
+  click(page, "nic-1");
+  assert.equal(words(find(view(), "nic-current")), "ve5");
+  assert.ok(find(view(), "network-plot"));
+  click(view(), "nic-menu");
+  assert.equal(words(find(view(), "nic-1")), "ve5");
+  click(view(), "nic-prev");
+  assert.equal(words(find(view(), "nic-0")), "ve0");
+  session.reset();
+  session.start(cx);
+  click(page, "nic-3");
+  assert.equal(words(find(view(), "nic-current")), "External · eno1");
+  session.snapshot().data.interfaces = [];
+  assert.match(words(view()), /No network counters/);
+  assert.equal(find(view(), "nic-menu"), undefined);
+});

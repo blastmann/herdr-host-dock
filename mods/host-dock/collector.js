@@ -101,7 +101,7 @@ export function createCollector({ machines, exec, checking, now = Date.now }) {
         return;
       }
       counters.at = now();
-      const data = sample(counters, previous, selection.data?.history ?? [], selection.data?.usageHistory);
+      const data = sample(counters, previous, selection.data);
       previous = counters;
       selection.error = null;
       // Make the first core snapshot available even while optional tools wait.

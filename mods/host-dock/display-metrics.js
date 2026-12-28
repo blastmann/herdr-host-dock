@@ -1,7 +1,7 @@
 import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { bytes, capacity, clock, percent, trend, usage, usageTrend } from "./model.js";
-import { icon, ink, panel } from "./controls.js";
+import { action, icon, ink, panel } from "./controls.js";
 
 function bar(value, color) {
   const track = div().w_full().h(7).flex_none().rounded_full().bg(ink.track).overflow_hidden();
@@ -117,29 +117,96 @@ function plot(graph, wide) {
   return chart;
 }
 
-function network(l, data, width, wide) {
-  const graph = trend(data.history, width >= 540 ? 6 : width >= 380 ? 4 : width >= 300 ? 3 : 2);
+function rateText(value) {
+  return Number.isFinite(value) && value >= 0 ? `${bytes(value)}/s` : "—";
+}
+
+// Selection is local to this watch. Always render from the same snapshot
+// as the labels and chart. Only attach a bounded page of native controls.
+function interfacePicker(l, data, selected, ports, width, session) {
+  const watch = session.watch;
+  const rows = data.interfaces;
+  const size = 4;
+  const pages = Math.ceil(rows.length / size);
+  const open = watch.nicPage != null;
+  const page = Math.min(watch.nicPage ?? 0, pages - 1);
+  const caption = ports.length ? l.external + " · " + ports.join(" + ") : l.external;
+  function update(cx, nextPage, id = watch.nic) {
+    if (session.watch !== watch || watch.offline) return;
+    watch.nic = id;
+    watch.nicPage = nextPage;
+    cx.notify();
+  }
+  const current = selected?.name ?? caption;
+  const box = v_flex().min_w(0).gap(3);
+  const head = h_flex().items_center().gap(6).min_w(0)
+    .child(div().id("nic-current").min_w(0).flex_1().truncate().text_color(ink.muted)
+      .text_size(12).tooltip(current).child(current))
+    .child(action("nic-menu", open ? l.close : l.chooseNic, cx => {
+      const start = selected ? Math.floor(rows.indexOf(selected) / size) : 0;
+      update(cx, open ? null : start);
+    }, "switch", open ? l.close : l.interfaces, ink.mint));
+  box.child(head);
+  if (!open) return box;
+  function option(id, row, label, key) {
+    const active = (selected?.id ?? null) === id;
+    const rx = rateText(row.rx), tx = rateText(row.tx);
+    const hint = [label, row.port ? l.included : "", l.rx + " " + rx, l.tx + " " + tx]
+      .filter(Boolean).join(" · ");
+    const item = h_flex().id(key).min_w(0).items_center().gap(5).h(27).px(5)
+      .rounded(5).text_size(12).role("button").accessibility_label(hint).tooltip(hint)
+      .cursor_pointer().hover(s => s.bg(ink.hover)).on_click((_, cx) => update(cx, null, id));
+    if (active) item.bg(ink.tile).child(icon("check", ink.mint, 14));
+    item.child(div().flex_1().min_w(0).truncate().text_color(active ? ink.mint : ink.text).child(label));
+    if (width >= 320) {
+      item.child(div().whitespace_nowrap().text_color(ink.mint).child("↓ " + rx))
+        .child(div().whitespace_nowrap().text_color(ink.violet).child("↑ " + tx));
+    }
+    return item;
+  }
+  box.child(option(null, data, caption, "nic-external"));
+  rows.slice(page * size, (page + 1) * size).forEach((row, i) => {
+    box.child(option(row.id, row, row.name, "nic-" + i));
+  });
+  if (pages > 1) box.child(h_flex().items_center().justify_center().gap(4)
+    .child(action("nic-prev", l.previous, page ? cx => update(cx, page - 1) : null, "previous"))
+    .child(div().text_size(12).text_color(ink.muted).child(`${page + 1} / ${pages}`))
+    .child(action("nic-next", l.next, page + 1 < pages ? cx => update(cx, page + 1) : null, "next")));
+  return box;
+}
+
+function network(l, data, width, wide, session) {
+  const rows = data.interfaces ?? [];
+  const selected = rows.find(row => row.id === session.watch?.nic);
+  const ports = rows.filter(row => row.port).map(row => row.name);
+  const source = selected ?? data;
+  const graph = trend(source.history, width >= 540 ? 6 : width >= 380 ? 4 : width >= 300 ? 3 : 2);
   const title = div().font_semibold().text_size(wide ? 18 : 15).child(l.network);
   const label = (arrow, name, value, color) => {
-    const rate = Number.isFinite(value) && value >= 0 ? `${bytes(value)}/s` : "—";
+    const rate = rateText(value);
     const text = width >= 510 ? `${name}  ${rate}` : rate;
     return h_flex().id(arrow).tooltip(name).items_center().gap(3).text_color(color)
       .font_semibold().whitespace_nowrap().text_size(wide ? 17 : width < 280 ? 12 : 14)
       .child(icon(arrow, color, wide ? 19 : 15)).child(text);
   };
   const pair = h_flex().items_center().flex_wrap().gap(width < 320 ? 8 : 20)
-    .child(label("down", l.rx, data.rx, ink.mint))
-    .child(label("up", l.tx, data.tx, ink.violet));
+    .child(label("down", l.rx, source.rx, ink.mint))
+    .child(label("up", l.tx, source.tx, ink.violet));
   const head = h_flex().flex_wrap().items_center().gap(6);
   if (wide) head.gap(28);
   else head.justify_between();
   const section = panel(wide).flex_none().py(wide ? 15 : 12).gap(8)
     .child(head.child(title).child(pair));
+  if (rows.length) section.child(interfacePicker(l, data, selected, ports, width, session));
+  if (!selected && !ports.length) {
+    return section.child(div().text_size(12).text_color(ink.muted)
+      .child(rows.length ? l.noPorts : l.noInterfaces));
+  }
   if (graph.rx.length || graph.tx.length) return section.child(plot(graph, wide));
   return section.child(div().text_size(12).text_color(ink.muted).child(l.waiting));
 }
 
-export function overview(l, data, width, wide) {
+export function overview(l, data, width, wide, session) {
   const narrow = width < 280;
   const meters = panel(wide).flex_none();
   if (wide) meters.flex_row().items_stretch().px(0);
@@ -151,5 +218,5 @@ export function overview(l, data, width, wide) {
   if (wide) meters.child(separator());
   meters.child(meter("disk", l.disk, data, ink.mint, wide, narrow));
   return v_flex().flex_none().min_w(0).gap(wide ? 12 : 0)
-    .child(meters).child(network(l, data, width, wide));
+    .child(meters).child(network(l, data, width, wide, session));
 }

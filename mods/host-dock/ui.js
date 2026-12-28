@@ -60,6 +60,6 @@ export function renderDock(session, state, width = 320, l = labels(session.lang)
     return root.child(scroll("empty", pad).child(div().py(16).text_color(ink.muted).child(message)));
   }
   return root.child(scroll("overview", pad).gap(wide ? 12 : 0)
-    .child(overview(l, state.data, width, wide))
+    .child(overview(l, state.data, width, wide, session))
     .child(resources(l, state, session, width, wide)));
 }
